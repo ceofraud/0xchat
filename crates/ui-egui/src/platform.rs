@@ -162,6 +162,176 @@ pub fn reduce_motion() -> bool {
     }
 }
 
+/// The OS light/dark preference where winit doesn't report one, for egui's
+/// `fallback_theme`. winit's `Window::theme()` is always `None` on X11 and
+/// usually on Wayland, so `ThemeMode::System` fell back to egui's default
+/// (dark) on Linux whatever the desktop said: a dark app inside a light
+/// GNOME title bar. This reads the XDG desktop portal's
+/// `org.freedesktop.appearance color-scheme` (GNOME, KDE and others publish
+/// it) on a helper thread, then follows its `SettingChanged` signal so a
+/// live switch applies without a restart, repainting `ctx` when it changes.
+///
+/// `None` until the first answer arrives, when no portal is reachable, and
+/// on other platforms (winit reports the theme there).
+pub fn os_fallback_theme(ctx: &egui::Context) -> Option<egui::Theme> {
+    #[cfg(target_os = "linux")]
+    {
+        linux_theme::current(ctx)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = ctx;
+        None
+    }
+}
+
+/// Matches the current window's frame to the app's resolved light/dark
+/// style (`visuals.dark_mode`, which `theme::apply` sets). On Wayland winit
+/// draws the title bar itself, light unless told otherwise, so a dark app
+/// sat in a light frame whatever the desktop's setting. Call once per pass
+/// from every viewport (the root window and each dialog). Sends the command
+/// only when the style changed or the window is new (wasn't drawn last
+/// pass: just opened, or reopened), since each one redraws the frame.
+/// Elsewhere the OS draws the frame and follows its own theme, so this does
+/// nothing.
+pub fn sync_window_theme(ctx: &egui::Context) {
+    #[cfg(target_os = "linux")]
+    {
+        let dark = ctx.global_style().visuals.dark_mode;
+        let pass = ctx.cumulative_pass_nr();
+        let id = egui::Id::unique(("0xchat_window_theme", ctx.viewport_id()));
+        let last = ctx.data(|d| d.get_temp::<(bool, u64)>(id));
+        let stale = match last {
+            // a gap, or a counter that restarted (a reopened dialog's
+            // viewport starts over), means a new OS window
+            Some((was_dark, seen)) => was_dark != dark || (pass != seen && pass != seen + 1),
+            None => true,
+        };
+        if stale {
+            ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if dark {
+                egui::SystemTheme::Dark
+            } else {
+                egui::SystemTheme::Light
+            }));
+        }
+        ctx.data_mut(|d| d.insert_temp(id, (dark, pass)));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = ctx;
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_theme {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::OnceLock;
+
+    use eframe::egui;
+    use zbus::zvariant::{OwnedValue, Value};
+
+    const UNKNOWN: u8 = 0;
+    const DARK: u8 = 1;
+    const LIGHT: u8 = 2;
+
+    static SCHEME: AtomicU8 = AtomicU8::new(UNKNOWN);
+    static STARTED: OnceLock<()> = OnceLock::new();
+
+    const NAMESPACE: &str = "org.freedesktop.appearance";
+    const KEY: &str = "color-scheme";
+
+    pub(super) fn current(ctx: &egui::Context) -> Option<egui::Theme> {
+        STARTED.get_or_init(|| {
+            let ctx = ctx.clone();
+            // Best-effort: no session bus or no portal just leaves the
+            // preference unknown.
+            let _ = std::thread::Builder::new()
+                .name("os-theme".into())
+                .spawn(move || {
+                    let _ = watch(&ctx);
+                });
+        });
+        match SCHEME.load(Ordering::Relaxed) {
+            DARK => Some(egui::Theme::Dark),
+            LIGHT => Some(egui::Theme::Light),
+            _ => None,
+        }
+    }
+
+    fn watch(ctx: &egui::Context) -> zbus::Result<()> {
+        let conn = zbus::blocking::Connection::session()?;
+        let proxy = zbus::blocking::Proxy::new(
+            &conn,
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+        )?;
+        // Subscribe first so a switch between the read and the
+        // subscription isn't lost.
+        let changes = proxy.receive_signal("SettingChanged")?;
+
+        // `ReadOne` (portal v2) answers `v`; the older `Read` wraps that in
+        // a second variant, which `scheme_of` unwraps.
+        let initial: zbus::Result<OwnedValue> = proxy
+            .call("ReadOne", &(NAMESPACE, KEY))
+            .or_else(|_| proxy.call("Read", &(NAMESPACE, KEY)));
+        if let Ok(value) = initial {
+            store(ctx, scheme_of(&value));
+        }
+
+        for msg in changes {
+            let Ok((namespace, key, value)) =
+                msg.body().deserialize::<(String, String, OwnedValue)>()
+            else {
+                continue;
+            };
+            if namespace == NAMESPACE && key == KEY {
+                store(ctx, scheme_of(&value));
+            }
+        }
+        Ok(())
+    }
+
+    /// The portal's values: 1 prefer dark, 2 prefer light, 0 no
+    /// preference. GNOME reports its default (light) style as 0, and
+    /// desktops treat "no preference" as light, so only 1 means dark.
+    fn scheme_of(value: &Value<'_>) -> Option<u8> {
+        match value {
+            Value::Value(inner) => scheme_of(inner),
+            Value::U32(1) => Some(DARK),
+            Value::U32(_) => Some(LIGHT),
+            _ => None,
+        }
+    }
+
+    fn store(ctx: &egui::Context, scheme: Option<u8>) {
+        let Some(scheme) = scheme else { return };
+        if SCHEME.swap(scheme, Ordering::Relaxed) != scheme {
+            ctx.request_repaint();
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn portal_values_map_to_themes() {
+            assert_eq!(scheme_of(&Value::U32(1)), Some(DARK));
+            assert_eq!(scheme_of(&Value::U32(2)), Some(LIGHT));
+            assert_eq!(
+                scheme_of(&Value::U32(0)),
+                Some(LIGHT),
+                "no preference is light"
+            );
+            // the legacy `Read` double wrap
+            let wrapped = Value::Value(Box::new(Value::U32(1)));
+            assert_eq!(scheme_of(&wrapped), Some(DARK));
+            assert_eq!(scheme_of(&Value::Str("dark".into())), None);
+        }
+    }
+}
+
 /// Per-OS layout density, applied in [`crate::theme::apply`].
 #[derive(Clone, Copy, Debug)]
 pub struct PlatformSpacing {

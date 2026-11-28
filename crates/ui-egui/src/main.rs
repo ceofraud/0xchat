@@ -58,7 +58,12 @@ fn main() -> eframe::Result<()> {
         .with_min_inner_size([480.0, 360.0])
         .with_clamp_size_to_monitor_size(true)
         .with_title("0xchat")
+        .with_app_id(desktop::APP_ID)
         .with_icon(windows::app_icon());
+
+    // Before the window maps, so the dock finds the entry for it.
+    #[cfg(target_os = "linux")]
+    desktop::register_linux_desktop_entry();
 
     // eframe's `centered` overwrites `position`, so only center when there's
     // no saved geometry to restore.

@@ -735,6 +735,15 @@ fn ui_impl(
         ThemeMode::Dark | ThemeMode::Darcula => egui::ThemePreference::Dark,
         ThemeMode::Light => egui::ThemePreference::Light,
     };
+    // Where winit can't report the OS theme (Linux), egui resolves System
+    // to `fallback_theme`; point that at what the desktop says instead of
+    // egui's fixed dark default (see `platform::os_fallback_theme`).
+    let os_theme = crate::platform::os_fallback_theme(ctx);
+    if let Some(os_theme) = os_theme {
+        if ctx.options(|o| o.fallback_theme) != os_theme {
+            ctx.options_mut(|o| o.fallback_theme = os_theme);
+        }
+    }
     // Guarded like the font/style caches below: `set_theme` takes a lock on
     // shared Context state to write a value that only actually changes when
     // the user picks a different theme in Settings. `ctx.theme()` below
@@ -747,9 +756,16 @@ fn ui_impl(
         ctx.set_theme(preference);
         ctx.data_mut(|d| d.insert_temp(theme_preference_id(), preference));
     }
+    // The desktop's own answer, when there is one, wins for System:
+    // `sync_window_theme` sets the window's theme, which egui could
+    // otherwise read back as the OS's.
+    let resolved = match (app.ui.theme_mode, os_theme) {
+        (ThemeMode::System, Some(os_theme)) => os_theme,
+        _ => ctx.theme(),
+    };
     let variant = if app.ui.theme_mode == ThemeMode::Darcula {
         theme::Variant::Darcula
-    } else if ctx.theme() == egui::Theme::Light {
+    } else if resolved == egui::Theme::Light {
         theme::Variant::Light
     } else if app.ui.dark_theme == DarkTheme::Darcula {
         // Any other dark resolution (pinned `Dark`, or `System` against a
@@ -777,6 +793,7 @@ fn ui_impl(
     // The root `Ui` copied the global style when this pass began, so a
     // style `apply` just changed reaches the panels below only through it.
     ui.set_style(ctx.global_style());
+    crate::platform::sync_window_theme(ctx);
 
     // macOS owns the application menu in the native menu bar; other
     // platforms retain the in-window mIRC-style menu.

@@ -2949,6 +2949,7 @@ dependencies = [
  "skrifa",
  "time",
  "winresource",
+ "zbus",
 ]
 
 [[package]]

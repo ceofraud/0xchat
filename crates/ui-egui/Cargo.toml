@@ -46,6 +46,12 @@ fontdb = "0.24"
 # `localtime_r`: `time` refuses the lookup on Unix once threads are running.
 libc = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Reads the desktop's light/dark preference from the XDG portal
+# (`platform::os_fallback_theme`), which winit doesn't report on Linux.
+# Already in the tree via rfd's xdg-portal backend, at the same features.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
 [target.'cfg(not(unix))'.dependencies]
 # `local-offset` only, no formatting/parsing.
 time = { version = "0.3", default-features = false, features = ["local-offset"] }

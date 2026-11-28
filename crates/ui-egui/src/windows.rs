@@ -367,6 +367,7 @@ pub fn dialog_window(
         .with_resizable(size.resizable)
         // Filling the screen has no use for a dialog, so don't offer it.
         .with_maximize_button(false)
+        .with_app_id(crate::desktop::APP_ID)
         .with_icon(app_icon());
     if let Some(parent) = center_over {
         builder = builder.with_position(parent.center() - fitted / 2.0);
@@ -398,6 +399,8 @@ pub fn dialog_window(
                 body(ui);
             } else {
                 show_and_fit(ui, size, &mut body);
+                // its own frame, light or dark like the app (Wayland)
+                crate::platform::sync_window_theme(ui.ctx());
             }
 
             // Both reads are scoped to this dialog's own viewport — inside
