@@ -1,0 +1,119 @@
+# Builds the release archives for a version tag and attaches them to a draft
+# GitHub release. Publishing stays manual: review the draft, then publish it.
+#
+# The archives come from the same scripts used locally, so a CI release and
+# a hand-built one are identical:
+#   - macOS: deploy.sh, natively (Apple's SDK, codesign and iconutil do not
+#     cross-compile);
+#   - Linux x64/arm64 and Windows x64: deploy_all.sh, cross-compiled in the
+#     Containerfile builder image. deploy.ps1 cannot run on a GitHub Windows
+#     runner: it cross-compiles in a Linux container, and those runners only
+#     run Windows containers. deploy_all.sh packages the same exe, reading its
+#     DLL imports with objdump instead of a live System32.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # A dry run: builds and uploads the archives as workflow artifacts without
+  # touching releases.
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Build in the checkout (target/, dist/) rather than the runner's cache
+  # folder, so rust-cache and the upload steps find the output there.
+  OXCHAT_BUILD_DIR: ${{ github.workspace }}
+
+jobs:
+  version:
+    name: tag matches version.json
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare
+        run: |
+          version=$(jq -r .version version.json)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version.json ($version)"
+            exit 1
+          fi
+
+  macos:
+    name: build (macOS)
+    needs: [version]
+    # the version job is skipped on a dry run; build anyway
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos
+      - name: Build and package
+        # incremental by default, so it builds on the target dir rust-cache
+        # just restored
+        run: ./deploy.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/*.zip
+          if-no-files-found: error
+
+  cross:
+    name: build (Linux x64/arm64, Windows x64)
+    needs: [version]
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    env:
+      # Rootless podman maps the container's root to the runner user, so
+      # the files the build writes into the bind-mounted build dir stay
+      # deletable by the host half of the script. Rootful docker would
+      # leave them owned by root.
+      CONTAINER_ENGINE: podman
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and package
+        run: ./deploy_all.sh --only=linux-x64,linux-arm64,windows-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-cross
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: draft release
+    needs: [macos, cross]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF'
+          See [CHANGELOG.md](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md) for what changed.
+
+          **macOS:** the app is only ad-hoc signed, not notarized. On first
+          launch, right-click `0xchat.app` and choose Open, or run
+          `xattr -dr com.apple.quarantine 0xchat.app`.
+
+          **Linux:** needs the usual desktop runtime libraries (libxkbcommon,
+          Wayland or X11, Vulkan or OpenGL ES).
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --draft \
+            --verify-tag \
+            --title "0xchat ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md

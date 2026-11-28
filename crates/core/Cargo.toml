@@ -1,0 +1,35 @@
+[package]
+name = "oxchat-core"
+version.workspace = true
+edition = "2021"
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+description = "0xchat engine: RFC 2812 IRC session/protocol/DCC logic shared by all frontends"
+
+[lints]
+workspace = true
+
+[features]
+default = ["dcc"]
+# Inbound TCP listeners and background threads that don't survive an
+# iOS-style suspend — a mobile frontend builds with --no-default-features.
+dcc = []
+
+[dependencies]
+irc-proto = { path = "../irc-proto" }
+# AEAD for the secrets config.json keeps (see src/secrets.rs); already in
+# the tree as rustls's crypto provider.
+ring = "0.17"
+rustls = { workspace = true }
+rustls-native-certs = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+webpki-roots = { workspace = true }
+
+[build-dependencies]
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# Generates the wrong-hostname certificate the TLS-fallback tests need. A
+# checked-in fixture would eventually expire and quietly disable the test.
+rcgen = "0.14"

@@ -1,0 +1,7 @@
+# The builder image has no COPY instructions. Keep this context tiny anyway:
+# both Podman and Docker receive it for every `build` invocation.
+.git
+.DS_Store
+target
+dist
+bin

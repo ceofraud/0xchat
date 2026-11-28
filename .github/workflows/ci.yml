@@ -1,0 +1,164 @@
+# Cross-platform CI. 0xchat is a desktop app that must build and behave the
+# same on Windows, macOS and Linux, so every job runs on all three rather
+# than smoke-testing one and hoping.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Fail the build on warnings everywhere, including build scripts.
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}
+
+      # eframe/winit link against the system windowing stack on Linux.
+      # Without these the ui-egui crate cannot build at all.
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-x11-dev
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # The live-network tests in crates/core/tests/live_network.rs are
+      # #[ignore]d and stay that way here: CI must not depend on public IRC
+      # servers being reachable or on nickname availability.
+      - name: Tests
+        run: cargo test --workspace
+
+  # The `dcc` feature gates inbound TCP listeners and background threads that
+  # a sandboxed or mobile frontend cannot use. It has a stub implementation
+  # (crates/core/src/dcc/stub.rs) that only stays correct if it is compiled.
+  core-no-dcc:
+    name: core without dcc
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: no-dcc
+      - run: cargo clippy -p oxchat-core --no-default-features --all-targets -- -D warnings
+      - run: cargo test -p oxchat-core --no-default-features
+
+  # oxchat-core is the frontend-agnostic engine. Building it alone proves it
+  # never quietly grows a dependency on eframe/egui or any other GUI crate.
+  core-standalone:
+    name: core builds alone
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: core-standalone
+      - run: cargo build -p oxchat-core
+      - name: Assert core pulls in no GUI crates
+        run: |
+          if cargo tree -p oxchat-core -e normal | grep -Eiq '(^|[ |`-])(eframe|egui|winit|wgpu|glow|rfd) '; then
+            echo "::error::oxchat-core has acquired a GUI dependency"
+            cargo tree -p oxchat-core -e normal
+            exit 1
+          fi
+
+  # irc-proto is the protocol layer: message grammar, modes, CTCP, numerics
+  # and mIRC text. It must stay a pure library — no sockets, no filesystem, no
+  # wall clock, no threads — so any host can link it: the desktop engine, a
+  # test harness, or a mobile app that supplies its own I/O. That property is
+  # only worth anything if it is checked, not just documented.
+  proto-pure:
+    name: irc-proto stays pure
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: proto-pure
+      - run: cargo build -p irc-proto
+
+      - name: Assert irc-proto has no dependencies at all
+        run: |
+          deps=$(cargo tree -p irc-proto -e normal --prefix none | tail -n +2 | sort -u)
+          if [ -n "$deps" ]; then
+            echo "::error::irc-proto has acquired a dependency"
+            echo "$deps"
+            exit 1
+          fi
+
+      # Grep rather than a lint: there is no stable attribute that forbids a
+      # std module, and the point is to fail the build the moment one appears.
+      - name: Assert irc-proto performs no I/O and reads no clock
+        run: |
+          if grep -rnE 'std::(net|fs|thread|process|io)|SystemTime|Instant::now' crates/irc-proto/src/ \
+             --include='*.rs' | grep -v '^[^:]*:[0-9]*://'; then
+            echo "::error::irc-proto must not touch I/O, threads or the clock"
+            exit 1
+          fi
+
+  # The engine must build for iOS without the desktop-only DCC feature
+  # (inbound listeners and background threads do not survive an iOS suspend).
+  # Checked on macOS, where the Apple target is available.
+  ios-target:
+    name: engine builds for iOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-target
+      - run: cargo check -p irc-proto --target aarch64-apple-ios
+      - run: cargo check -p oxchat-core --target aarch64-apple-ios --no-default-features
+
+  performance:
+    name: offline engine performance workloads
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: performance
+      # These workloads assert bounded state and complete processing, but
+      # report timings rather than applying flaky shared-runner thresholds.
+      - name: Release workloads
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p oxchat-core --release --test performance -- --ignored --nocapture --test-threads=1 2>&1 | tee performance.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-performance
+          path: performance.log

@@ -1,0 +1,34 @@
+# Intermediate build output normally lives outside the checkout
+# (tools/build-env.sh); target dirs appear here only when OXCHAT_BUILD_DIR
+# points here, as in CI. bin/ (run.sh) and dist/ (deploy) hold the finished
+# binaries.
+/target
+/target*
+/container-target
+/dist
+/bin
+
+# Local dev copy of the app's live config (servers, identity, password).
+# The real one lives in the OS data dir (see crates/core/src/paths.rs) --
+# this is only here if it was ever run from the checkout. See
+# config.example.json for the shape.
+/config.json
+/config.json.tmp
+
+# Claude Code local session state (machine-specific, not for sharing)
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
+# OS/editor cruft
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# Local env files
+.env
+.env.local
+
+# Crash dumps (e.g. from qemu/rustc)
+*.core

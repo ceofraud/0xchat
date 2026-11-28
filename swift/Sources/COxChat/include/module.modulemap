@@ -1,0 +1,4 @@
+module COxChat {
+    header "oxchat.h"
+    export *
+}

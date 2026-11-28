@@ -1,0 +1,68 @@
+[package]
+name = "oxchat-egui"
+version.workspace = true
+edition = "2021"
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+description = "0xchat egui/eframe frontend"
+
+[[bin]]
+name = "0xchat"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+oxchat-core = { path = "../core", features = ["dcc"] }
+irc-proto = { path = "../irc-proto" }
+eframe = { workspace = true }
+# Only for its `monochrome_emoji_fonts` feature: egui 0.37 stopped bundling
+# the NotoEmoji/emoji-icon-font faces by default, and `fonts::install` names
+# them in the chat-bold fallback chain. Keep the version in step with eframe.
+egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
+egui_extras = "0.37"
+rfd = { workspace = true }
+# Waits for rfd's asynchronous folder picker on a helper thread. rfd's own
+# `pollster` feature uses it internally but doesn't re-export it.
+pollster = "0.4"
+# Already pulled in transitively via egui/epaint (its font parser, at the
+# same version); named directly here to validate a candidate system font
+# (`fonts::is_rasterizable_font`) before handing it to `egui::set_fonts`, so
+# a bad font falls back gracefully.
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
+# Enumerates installed fonts for the Settings dialog's font pickers and
+# resolves a chosen family to a file path + face index. Pure Rust (no
+# `fontconfig` C library needed) like `rustls`-over-native-tls and
+# `xdg-portal`-over-GTK3 elsewhere in this workspace. `font-kit` was rejected:
+# it links freetype/fontconfig C libs, breaking the toolchain-free
+# Windows/Linux builds `deploy.ps1`/`deploy.sh` assume.
+fontdb = "0.24"
+
+# Local-timezone lookup for message timestamps (src/local_offset.rs).
+# Frontend-only on purpose: the engine and `irc-proto` stay portable to hosts
+# with their own timezone source (an iOS app asks the platform).
+[target.'cfg(unix)'.dependencies]
+# `localtime_r`: `time` refuses the lookup on Unix once threads are running.
+libc = "0.2"
+
+[target.'cfg(not(unix))'.dependencies]
+# `local-offset` only, no formatting/parsing.
+time = { version = "0.3", default-features = false, features = ["local-offset"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Native application menu bar on macOS. Kept target-specific so the shared
+# desktop build and the core crate gain no platform dependency.
+muda = "0.17.2"
+# Disable AppKit's automatic native-window tabs: 0xchat's tabs are rendered
+# by the application, while its native windows are independent dialogs.
+# Also reads the "Reduce motion" accessibility setting (`platform::reduce_motion`).
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSWindow",
+    "NSWorkspace",
+    "NSAccessibility",
+] }
+objc2-foundation = "0.3"
+
+[build-dependencies]
+winresource = "0.1"

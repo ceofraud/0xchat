@@ -1,0 +1,67 @@
+[workspace]
+resolver = "2"
+members = ["crates/irc-proto", "crates/core", "crates/ui-egui", "crates/ffi"]
+
+# Every crate ships under the one version in version.json; the build scripts
+# copy it here (see prepare_version in tools/build-env.sh), so edit that
+# file, not this one.
+[workspace.package]
+version = "0.1.0"
+
+# Pins a handful of clippy::pedantic lints so they stay fixed rather than
+# being silently re-earned; each crate opts in via `[lints] workspace = true`.
+# Not the full `clippy::pedantic` group: most of it flags this codebase's own
+# deliberate conventions, and `float_cmp` would flag dozens of test
+# assertions that compare against an exact, deterministic literal (safe).
+[workspace.lints.clippy]
+uninlined_format_args = "warn"
+map_unwrap_or = "warn"
+assigning_clones = "warn"
+
+[workspace.dependencies]
+eframe = "0.37"
+# `xdg-portal` instead of the default GTK3 backend: talks to the desktop
+# portal over D-Bus, so Linux needs no GTK dev packages and works under
+# Flatpak/Snap confinement. Windows/macOS ignore this and use native dialogs.
+rfd = { version = "0.17.2", default-features = false, features = [
+    "xdg-portal",
+    "pollster",
+] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+
+# rustls over native-tls: builds identically on Windows/macOS/Linux with no
+# system OpenSSL or schannel quirks. `ring` over the default `aws-lc-rs`
+# provider, which would require CMake and NASM to build on Windows.
+rustls = { version = "0.23", default-features = false, features = [
+    "ring",
+    "std",
+    "tls12",
+    "logging",
+] }
+# OS trust store first (machine-level/corporate roots honored, as native-tls
+# did), Mozilla's bundled set as fallback for minimal containers with no CA bundle.
+rustls-native-certs = "0.8"
+webpki-roots = "1"
+
+[profile.release]
+opt-level = 3
+# "thin" rather than "fat": near-identical results here for a fraction of the link time.
+lto = "thin"
+# One codegen unit per crate, so the optimiser sees each crate whole.
+codegen-units = 1
+# No `debug`, so Cargo strips debug info (its `strip = "debuginfo"` default)
+# but keeps the symbol table: the backtrace the panic hook writes to
+# crash.log names each function instead of `<unknown>`. That is also why the
+# deploy scripts don't strip the binary any further. File:line tables
+# (`debug = "line-tables-only"`) would add inlined frames and lines, but
+# grow the Windows exe from ~21 MB to ~82 MB.
+# Deliberately NOT `panic = "abort"`: the frontend wraps each frame in
+# `catch_unwind` (ui-egui/src/app.rs) so a panic shows a crash screen instead
+# of the window vanishing.
+
+[profile.dev]
+# File:line tables only, no full variable debug info: backtraces still name
+# each frame and line, but a one-line change rebuilds and links in ~8 s
+# instead of ~13 s. Set `debug = true` locally to step through in a debugger.
+debug = "line-tables-only"
